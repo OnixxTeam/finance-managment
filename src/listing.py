@@ -1,14 +1,14 @@
 """
 Списки записей: последние N (`/list`) и траты одной категории за период.
 
-Модуль чистый: не ходит в сеть, работает со списком Entry из sheets.py. Форматтер
+Модуль чистый: не ходит в сеть, работает со списком Entry из entries.py. Форматтер
 строки один на оба списка — иначе они разъезжаются при первой же правке.
 """
 
 from datetime import date
 
 from report import format_amount, period_bounds
-from sheets import TYPE_INCOME, Entry
+from entries import TYPE_INCOME, Entry
 
 DEFAULT_LIST_SIZE = 10
 

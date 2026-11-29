@@ -1,9 +1,7 @@
 """
 Справочник категорий расходов: правила над списком Category.
 
-Хранилище — лист «Категории» в таблице, за него отвечает sheets.py. Сюда приходит
-готовый список, отсюда уходит новый, поэтому валидация имени, защита системной
-категории и генерация id проверяются без похода в сеть.
+Хранилище передаёт готовый список и применяет изменения, рассчитанные этим модулем.
 
 Подробности решения: docs/adr/0002-spravochnik-kategoriy.md
 """
@@ -53,8 +51,6 @@ def find_by_name(categories: list[Category], name: str) -> Category | None:
 
 
 def next_id(categories: list[Category]) -> int:
-    """id не переиспользуются: иначе висящая в чате кнопка после удаления категории
-    молча запишет трату в чужую."""
     return max((category.id for category in categories), default=0) + 1
 
 
@@ -74,8 +70,7 @@ def add(categories: list[Category], name: str) -> tuple[list[Category], Category
 def rename(
     categories: list[Category], category_id: int, name: str
 ) -> tuple[list[Category], str, str]:
-    """Новый список, старое и новое имя. Имена нужны вызывающему, чтобы переписать
-    колонку «Категория» в записях."""
+    """Новый список, старое и новое имя для обновления категории в записях."""
     category = _editable(categories, category_id)
     clean = _validated_name(categories, name, exclude_id=category_id)
     updated = [

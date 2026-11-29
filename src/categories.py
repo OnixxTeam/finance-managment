@@ -1,10 +1,10 @@
 """
-Первое наполнение справочника категорий: значения переезжают на лист «Категории»
-при первом запуске, дальше правятся через /categories и руками в таблице.
-В рантайме бот читает справочник из таблицы, а не отсюда.
+Первое наполнение справочника расходов в SQLite. Категории редактируются через /categories.
 
 INCOME_CATEGORIES остаются константой: доходных категорий две и они не меняются.
 """
+
+from catalog import SYSTEM_CATEGORY, Category
 
 EXPENSE_CATEGORIES = [
     "Задолженности",
@@ -34,3 +34,15 @@ EXPENSE_KEYWORDS: dict[str, list[str]] = {
     "Рестораны": ["ресторан", "кафе"],
     "Задолженности": ["кредит", "займ", "долг", "рассрочка"],
 }
+
+
+def seed_categories() -> list[Category]:
+    return [
+        Category(
+            id=number,
+            name=name,
+            keywords=tuple(EXPENSE_KEYWORDS.get(name, ())),
+            is_system=name == SYSTEM_CATEGORY,
+        )
+        for number, name in enumerate(EXPENSE_CATEGORIES, start=1)
+    ]

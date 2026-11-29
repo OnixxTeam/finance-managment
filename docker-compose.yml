@@ -6,5 +6,6 @@ services:
     env_file: .env
     environment:
       TZ: ${TZ:-Europe/Moscow}
+      DATABASE_PATH: /app/data/finance.sqlite3
     volumes:
-      - ./credentials.json:/app/credentials.json:ro
+      - ./data:/app/data

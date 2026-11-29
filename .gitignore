@@ -7,4 +7,8 @@ venv/
 .venv/
 __pycache__/
 *.pyc
+/data/
+/ChatExport_*/
+*.sqlite3
+*.sqlite3-*
 .claude/settings.local.json

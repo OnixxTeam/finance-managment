@@ -1,5 +1,12 @@
 .env
 credentials.json
+www@*
+*.json.key
+service-account*.json
+data/
+ChatExport_*/
+**/*.sqlite3
+**/*.sqlite3-*
 .git/
 .venv/
 venv/

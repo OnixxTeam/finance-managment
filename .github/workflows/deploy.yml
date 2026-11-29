@@ -78,15 +78,9 @@ jobs:
             cat > .env <<'EOF'
             TELEGRAM_BOT_TOKEN=${{ secrets.TELEGRAM_BOT_TOKEN }}
             TELEGRAM_USER_ID=${{ secrets.TELEGRAM_USER_ID }}
-            GOOGLE_SPREADSHEET_ID=${{ secrets.GOOGLE_SPREADSHEET_ID }}
-            GOOGLE_SHEETS_CREDENTIALS_PATH=credentials.json
             EOF
 
-            # base64 одной строкой: многострочный JSON через heredoc ломается
-            # на квотинге/CRLF и приезжает пустым, а бот падает уже в рантайме.
-            echo '${{ secrets.GOOGLE_CREDENTIALS_B64 }}' | base64 -d > credentials.json
-            grep -q '"private_key"' credentials.json \
-              || { echo "credentials.json пустой или не JSON — проверь секрет GOOGLE_CREDENTIALS_B64"; exit 1; }
+            mkdir -p data
             grep -q '^TELEGRAM_BOT_TOKEN=.' .env \
               || { echo ".env без токена — проверь секрет TELEGRAM_BOT_TOKEN"; exit 1; }
 

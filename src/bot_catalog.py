@@ -4,11 +4,10 @@
 Роутер подключается к диспетчеру раньше основного, потому что ввод названия
 категории — обычный текст, а основной роутер ловит любой текст как трату.
 
-Правила справочника живут в catalog.py, запись — в sheets.py. Здесь только диалог.
+Правила справочника живут в catalog.py, запись — в storage.py. Здесь только диалог.
 """
 
 import asyncio
-import logging
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
@@ -22,9 +21,7 @@ from catalog import SYSTEM_CATEGORY, CatalogError, Category
 from config import TELEGRAM_USER_ID
 from listing import entries_phrase
 from pinned import refresh_pinned
-from sheets import SheetsClient
-
-logger = logging.getLogger(__name__)
+from storage import SQLiteStorage
 
 router = Router()
 
@@ -93,17 +90,17 @@ def build_confirm_keyboard(category_id: int) -> InlineKeyboardMarkup:
 
 
 @router.message(Command("categories"))
-async def show_catalog(message: Message, sheets: SheetsClient, state: FSMContext) -> None:
+async def show_catalog(message: Message, storage_db: SQLiteStorage, state: FSMContext) -> None:
     await state.clear()
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage_db.fetch_categories)
     await message.answer(catalog_text(categories), reply_markup=build_catalog_keyboard())
 
 
 @router.callback_query(F.data == CATALOG_PREFIX + "list")
-async def back_to_catalog(callback: CallbackQuery, sheets: SheetsClient, state: FSMContext) -> None:
+async def back_to_catalog(callback: CallbackQuery, storage_db: SQLiteStorage, state: FSMContext) -> None:
     await callback.answer()
     await state.clear()
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage_db.fetch_categories)
     await callback.message.edit_text(catalog_text(categories), reply_markup=build_catalog_keyboard())
 
 
@@ -115,9 +112,9 @@ async def ask_new_name(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data == CATALOG_PREFIX + "rename")
-async def ask_rename_target(callback: CallbackQuery, sheets: SheetsClient) -> None:
+async def ask_rename_target(callback: CallbackQuery, storage_db: SQLiteStorage) -> None:
     await callback.answer()
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage_db.fetch_categories)
     await callback.message.edit_text(
         "Какую категорию переименовать?",
         reply_markup=build_pick_keyboard(categories, "rename"),
@@ -125,10 +122,10 @@ async def ask_rename_target(callback: CallbackQuery, sheets: SheetsClient) -> No
 
 
 @router.callback_query(F.data.startswith(CATALOG_PREFIX + "rename:"))
-async def ask_renamed_name(callback: CallbackQuery, sheets: SheetsClient, state: FSMContext) -> None:
+async def ask_renamed_name(callback: CallbackQuery, storage_db: SQLiteStorage, state: FSMContext) -> None:
     await callback.answer()
 
-    _, category = await _picked_category(callback, sheets)
+    _, category = await _picked_category(callback, storage_db)
     if category is None:
         return
 
@@ -138,9 +135,9 @@ async def ask_renamed_name(callback: CallbackQuery, sheets: SheetsClient, state:
 
 
 @router.callback_query(F.data == CATALOG_PREFIX + "delete")
-async def ask_delete_target(callback: CallbackQuery, sheets: SheetsClient) -> None:
+async def ask_delete_target(callback: CallbackQuery, storage_db: SQLiteStorage) -> None:
     await callback.answer()
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage_db.fetch_categories)
     await callback.message.edit_text(
         "Какую категорию удалить?",
         reply_markup=build_pick_keyboard(categories, "delete"),
@@ -148,15 +145,15 @@ async def ask_delete_target(callback: CallbackQuery, sheets: SheetsClient) -> No
 
 
 @router.callback_query(F.data.startswith(CATALOG_PREFIX + "delete:"))
-async def confirm_delete(callback: CallbackQuery, sheets: SheetsClient) -> None:
+async def confirm_delete(callback: CallbackQuery, storage_db: SQLiteStorage) -> None:
     """Спрашиваем с числом записей: правка необратима, отката нет."""
     await callback.answer()
 
-    _, category = await _picked_category(callback, sheets)
+    _, category = await _picked_category(callback, storage_db)
     if category is None:
         return
 
-    affected = await asyncio.to_thread(sheets.count_by_category, category.name)
+    affected = await asyncio.to_thread(storage_db.count_by_category, category.name)
     await callback.message.edit_text(
         f"Удалить «{category.name}»?\n"
         f"{entries_phrase(affected)} перейдут в «{SYSTEM_CATEGORY}». Отменить будет нельзя.",
@@ -165,50 +162,42 @@ async def confirm_delete(callback: CallbackQuery, sheets: SheetsClient) -> None:
 
 
 @router.callback_query(F.data.startswith(CATALOG_PREFIX + "delconfirm:"))
-async def do_delete(callback: CallbackQuery, bot: Bot, sheets: SheetsClient) -> None:
+async def do_delete(callback: CallbackQuery, bot: Bot, storage_db: SQLiteStorage) -> None:
     await callback.answer()
 
-    categories, category = await _picked_category(callback, sheets)
-    if category is None:
-        return
-
+    category_id = int(callback.data.rsplit(":", 1)[1])
     try:
-        updated = catalog.delete(categories, category.id)
+        updated, name, moved = await asyncio.to_thread(storage_db.delete_category, category_id)
     except CatalogError as error:
         await callback.message.edit_text(str(error), reply_markup=build_catalog_keyboard())
         return
 
-    await asyncio.to_thread(sheets.save_categories, updated)
-    moved = await _recategorize(sheets, category.name, SYSTEM_CATEGORY)
-
     await callback.message.edit_text(
-        f"Удалил «{category.name}». {entries_phrase(moved)} перешли в «{SYSTEM_CATEGORY}».\n\n"
+        f"Удалил «{name}». {entries_phrase(moved)} перешли в «{SYSTEM_CATEGORY}».\n\n"
         + catalog_text(updated),
         reply_markup=build_catalog_keyboard(),
     )
-    await refresh_pinned(bot, sheets, TELEGRAM_USER_ID)
+    await refresh_pinned(bot, storage_db, TELEGRAM_USER_ID)
 
 
 @router.message(CategoryForm.adding, Command("cancel"))
 @router.message(CategoryForm.renaming, Command("cancel"))
 @router.message(CategoryForm.confirming_rename, Command("cancel"))
-async def cancel_editing(message: Message, sheets: SheetsClient, state: FSMContext) -> None:
+async def cancel_editing(message: Message, storage_db: SQLiteStorage, state: FSMContext) -> None:
     await state.clear()
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage_db.fetch_categories)
     await message.answer(catalog_text(categories), reply_markup=build_catalog_keyboard())
 
 
 @router.message(CategoryForm.adding, NOT_A_COMMAND)
-async def do_add(message: Message, sheets: SheetsClient, state: FSMContext) -> None:
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+async def do_add(message: Message, storage_db: SQLiteStorage, state: FSMContext) -> None:
     try:
-        updated, created = catalog.add(categories, message.text)
+        updated, created = await asyncio.to_thread(storage_db.add_category, message.text)
     except CatalogError as error:
         await message.answer(f"{error} {CANCEL_HINT}")
         return
 
     await state.clear()
-    await asyncio.to_thread(sheets.save_categories, updated)
     await message.answer(
         f"Добавил «{created.name}».\n\n" + catalog_text(updated),
         reply_markup=build_catalog_keyboard(),
@@ -216,17 +205,17 @@ async def do_add(message: Message, sheets: SheetsClient, state: FSMContext) -> N
 
 
 @router.message(CategoryForm.renaming, NOT_A_COMMAND)
-async def confirm_rename(message: Message, sheets: SheetsClient, state: FSMContext) -> None:
+async def confirm_rename(message: Message, storage_db: SQLiteStorage, state: FSMContext) -> None:
     """Имя проверяем сразу, а правку записей подтверждаем: она необратима, как и удаление."""
     data = await state.get_data()
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage_db.fetch_categories)
     try:
         _, old_name, new_name = catalog.rename(categories, data["category_id"], message.text)
     except CatalogError as error:
         await message.answer(f"{error} {CANCEL_HINT}")
         return
 
-    affected = await asyncio.to_thread(sheets.count_by_category, old_name)
+    affected = await asyncio.to_thread(storage_db.count_by_category, old_name)
     await state.set_state(CategoryForm.confirming_rename)
     await state.update_data(new_name=new_name)
     await message.answer(
@@ -238,15 +227,14 @@ async def confirm_rename(message: Message, sheets: SheetsClient, state: FSMConte
 
 @router.callback_query(CategoryForm.confirming_rename, F.data == CATALOG_PREFIX + "renameconfirm")
 async def do_rename(
-    callback: CallbackQuery, bot: Bot, sheets: SheetsClient, state: FSMContext
+    callback: CallbackQuery, bot: Bot, storage_db: SQLiteStorage, state: FSMContext
 ) -> None:
     await callback.answer()
 
     data = await state.get_data()
-    categories = await asyncio.to_thread(sheets.fetch_categories)
     try:
-        updated, old_name, new_name = catalog.rename(
-            categories, data["category_id"], data["new_name"]
+        updated, new_name, renamed = await asyncio.to_thread(
+            storage_db.rename_category, data["category_id"], data["new_name"]
         )
     except CatalogError as error:
         await state.clear()
@@ -254,35 +242,23 @@ async def do_rename(
         return
 
     await state.clear()
-    await asyncio.to_thread(sheets.save_categories, updated)
-    renamed = await _recategorize(sheets, old_name, new_name)
 
     await callback.message.edit_text(
         f"Теперь «{new_name}». {entries_phrase(renamed)} обновлены.\n\n" + catalog_text(updated),
         reply_markup=build_catalog_keyboard(),
     )
-    await refresh_pinned(bot, sheets, TELEGRAM_USER_ID)
+    await refresh_pinned(bot, storage_db, TELEGRAM_USER_ID)
 
 
 async def _picked_category(
-    callback: CallbackQuery, sheets: SheetsClient
+    callback: CallbackQuery, storage_db: SQLiteStorage
 ) -> tuple[list[Category], Category | None]:
     """Справочник и категория, выбранная кнопкой. None — категорию уже удалили:
     кнопка могла прилететь из старого сообщения. Тогда сами показываем список заново."""
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage_db.fetch_categories)
     category = catalog.find(categories, int(callback.data.rsplit(":", 1)[1]))
     if category is None:
         await callback.message.edit_text(
             "Такой категории больше нет.", reply_markup=build_catalog_keyboard()
         )
     return categories, category
-
-
-async def _recategorize(sheets: SheetsClient, old_name: str, new_name: str) -> int:
-    """Справочник уже сохранён, поэтому упавшая правка записей не должна ронять диалог:
-    новые траты и так пойдут с новым именем, старые чинятся повтором операции."""
-    try:
-        return await asyncio.to_thread(sheets.recategorize, old_name, new_name)
-    except Exception:
-        logger.exception("Не удалось переписать категорию %r на %r", old_name, new_name)
-        return 0
