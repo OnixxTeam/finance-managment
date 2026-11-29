@@ -1,4 +1,4 @@
-"""Проверяем сборку бота: запись в таблицу тянет обновление закрепа, а роутеры
+"""Проверяем сборку бота: запись в БД тянет обновление закрепа, а роутеры
 подключены в правильном порядке.
 
 Об обновлении закрепа легко забыть при добавлении нового пути записи, а тесты
@@ -11,16 +11,16 @@ import types
 
 import pytest
 
-import sheets as sheets_module
+import storage as storage_module
 
 
 @pytest.fixture
 def bot_module(monkeypatch):
-    """bot.py создаёт SheetsClient на импорте, поэтому подменяем клиент до импорта."""
+    """bot.py создаёт SQLiteStorage на импорте, поэтому подменяем клиент до импорта."""
     monkeypatch.setattr(
-        sheets_module,
-        "SheetsClient",
-        lambda: types.SimpleNamespace(
+        storage_module,
+        "SQLiteStorage",
+        lambda path: types.SimpleNamespace(
             added=[],
             add_expense=lambda *args: None,
             add_income=lambda *args: None,

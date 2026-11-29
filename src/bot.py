@@ -1,11 +1,11 @@
 import asyncio
 import logging
-import re
 from contextlib import suppress
 from datetime import date
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardMarkup,
@@ -21,16 +21,17 @@ import listing
 from catalog import Category
 from categories import INCOME_CATEGORIES
 from categorizer import get_categorizer
-from config import TELEGRAM_BOT_TOKEN, TELEGRAM_USER_ID
+from config import DATABASE_PATH, TELEGRAM_BOT_TOKEN, TELEGRAM_USER_ID
+from entries import parse_entry
 from pinned import refresh_pinned, run_daily_updates
 from report import PERIODS, Report, build_report, format_amount, format_report, period_title
-from sheets import SheetsClient
+from storage import SQLiteStorage
 
-sheets = SheetsClient()
-categorizer = get_categorizer(lambda: catalog.keywords_map(sheets.fetch_categories()))
+storage = SQLiteStorage(DATABASE_PATH)
+categorizer = get_categorizer(lambda: catalog.keywords_map(storage.fetch_categories()))
 
-# sheets отдаём хендлерам через workflow_data: так модуль справочника не зависит от bot.py.
-dp = Dispatcher(sheets=sheets)
+# Хранилище передаём хендлерам справочника через workflow_data.
+dp = Dispatcher(storage_db=storage, events_isolation=SimpleEventIsolation())
 dp.message.filter(F.from_user.id == TELEGRAM_USER_ID)
 dp.callback_query.filter(F.from_user.id == TELEGRAM_USER_ID)
 
@@ -40,17 +41,6 @@ dp.callback_query.filter(F.from_user.id == TELEGRAM_USER_ID)
 router = Router()
 dp.include_router(bot_catalog.router)
 dp.include_router(router)
-
-AMOUNT_RE = re.compile(r"(-?\d+(?:[.,]\d+)?)\s*(тысяч[аи]?|тыс\.?|к|k)?", re.IGNORECASE)
-
-AMOUNT_MULTIPLIERS = {
-    "к": 1000,
-    "k": 1000,
-    "тыс": 1000,
-    "тыс.": 1000,
-    "тысяча": 1000,
-    "тысячи": 1000,
-}
 
 REPORT_BUTTON = "📊 Отчёт"
 
@@ -82,19 +72,6 @@ async def start(message: Message) -> None:
         "/categories — категории расходов: добавить, переименовать, удалить.",
         reply_markup=MAIN_KEYBOARD,
     )
-
-
-def parse_entry(text: str) -> tuple[str, float] | None:
-    match = AMOUNT_RE.search(text)
-    if not match:
-        return None
-    amount = float(match.group(1).replace(",", "."))
-    suffix = (match.group(2) or "").lower().rstrip(".")
-    amount *= AMOUNT_MULTIPLIERS.get(suffix, 1)
-    description = (text[: match.start()] + text[match.end() :]).strip()
-    if not description:
-        return None
-    return description, amount
 
 
 def build_expense_keyboard(categories: list[Category]) -> InlineKeyboardMarkup:
@@ -134,7 +111,7 @@ def build_report_keyboard(
     """Кнопка на каждую категорию расходов из отчёта — переход к её тратам.
 
     Порядок тот же, что и в тексте отчёта. Категории, которых уже нет в справочнике
-    (правка листа руками), остаются без кнопки: адресовать их нечем.
+    (например, из старых записей), остаются без кнопки.
     """
     by_amount = sorted(report.expense_by_category.items(), key=lambda item: item[1], reverse=True)
 
@@ -158,9 +135,8 @@ async def handle_period_choice(callback: CallbackQuery) -> None:
     await callback.answer()
 
     period = callback.data.removeprefix(PERIOD_PREFIX)
-    # gspread синхронный: без to_thread чтение всего листа блокирует polling.
-    entries = await asyncio.to_thread(sheets.fetch_entries)
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    entries = await asyncio.to_thread(storage.fetch_entries)
+    categories = await asyncio.to_thread(storage.fetch_categories)
     report = build_report(entries, period)
     await callback.message.edit_text(
         format_report(report),
@@ -174,13 +150,13 @@ async def handle_category_drilldown(callback: CallbackQuery) -> None:
     await callback.answer()
 
     period, raw_id = callback.data.removeprefix(DRILL_PREFIX).split(":", 1)
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage.fetch_categories)
     category = catalog.find(categories, int(raw_id))
     if category is None:
         await callback.message.edit_text("Этой категории больше нет — построй отчёт заново.")
         return
 
-    entries = await asyncio.to_thread(sheets.fetch_entries)
+    entries = await asyncio.to_thread(storage.fetch_entries)
     matched = listing.in_category(entries, category.name, period)
     await callback.message.edit_text(
         listing.format_category_listing(category.name, period_title(period, date.today()), matched),
@@ -204,7 +180,7 @@ async def show_recent(message: Message, command: CommandObject) -> None:
         )
         return
 
-    entries = await asyncio.to_thread(sheets.fetch_entries)
+    entries = await asyncio.to_thread(storage.fetch_entries)
     await message.answer(
         listing.format_listing(
             "Последние записи", listing.recent(entries, limit), total=len(entries)
@@ -229,17 +205,17 @@ async def handle_message(message: Message, bot: Bot) -> None:
         )
         return
 
-    category = categorizer.classify(description)
+    category = await asyncio.to_thread(categorizer.classify, description)
     if category is None:
-        categories = await asyncio.to_thread(sheets.fetch_categories)
+        categories = await asyncio.to_thread(storage.fetch_categories)
         await ask_category(
             message, description, amount, build_expense_keyboard(categories), is_income=False
         )
         return
 
-    sheets.add_expense(description, amount, category)
+    await asyncio.to_thread(storage.add_expense, description, amount, category)
     await message.answer(f"Записал: {description} — {format_amount(amount)} — {category}")
-    await refresh_pinned(bot, sheets, TELEGRAM_USER_ID)
+    await refresh_pinned(bot, storage, TELEGRAM_USER_ID)
 
 
 async def ask_category(
@@ -268,7 +244,7 @@ async def handle_expense_category_choice(callback: CallbackQuery, bot: Bot) -> N
         await callback.message.edit_text("Эта запись уже устарела, начни заново.")
         return
 
-    categories = await asyncio.to_thread(sheets.fetch_categories)
+    categories = await asyncio.to_thread(storage.fetch_categories)
     category = catalog.find(categories, int(callback.data.removeprefix(CATEGORY_PREFIX)))
     if category is None:
         # Кнопка из старого сообщения: категорию успели удалить, писать некуда.
@@ -277,7 +253,7 @@ async def handle_expense_category_choice(callback: CallbackQuery, bot: Bot) -> N
         )
         return
 
-    sheets.add_expense(entry["description"], entry["amount"], category.name)
+    await asyncio.to_thread(storage.add_expense, entry["description"], entry["amount"], category.name)
     await _confirm(callback, bot, entry, category.name)
 
 
@@ -290,7 +266,7 @@ async def handle_income_category_choice(callback: CallbackQuery, bot: Bot) -> No
         return
 
     category = callback.data.removeprefix(INCOME_PREFIX)
-    sheets.add_income(entry["description"], entry["amount"], category)
+    await asyncio.to_thread(storage.add_income, entry["description"], entry["amount"], category)
     await _confirm(callback, bot, entry, category)
 
 
@@ -303,7 +279,7 @@ async def _confirm(callback: CallbackQuery, bot: Bot, entry: dict, category: str
     await callback.message.edit_text(
         f"Записал: {entry['description']} — {format_amount(entry['amount'])} — {category}"
     )
-    await refresh_pinned(bot, sheets, TELEGRAM_USER_ID)
+    await refresh_pinned(bot, storage, TELEGRAM_USER_ID)
 
 
 async def main() -> None:
@@ -311,7 +287,7 @@ async def main() -> None:
     bot = Bot(token=TELEGRAM_BOT_TOKEN)
 
     # Ссылку на задачу держим: задача без ссылок может быть собрана сборщиком мусора.
-    daily_updates = asyncio.create_task(run_daily_updates(bot, sheets, TELEGRAM_USER_ID))
+    daily_updates = asyncio.create_task(run_daily_updates(bot, storage, TELEGRAM_USER_ID))
     try:
         await dp.start_polling(bot)
     finally:

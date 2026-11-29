@@ -17,8 +17,7 @@ class Categorizer(ABC):
 
 
 class KeywordCategorizer(Categorizer):
-    """Словарь ключевых слов живёт в таблице и правится на ходу, поэтому берём его
-    через provider на каждый разбор, а не запоминаем на старте."""
+    """Читает актуальные ключевые слова при каждом разборе."""
 
     def __init__(self, keywords_provider: Callable[[], dict[str, list[str]]]):
         self._keywords_provider = keywords_provider

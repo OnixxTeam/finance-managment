@@ -1,13 +1,12 @@
 import time
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 import gspread
 from google.oauth2.service_account import Credentials
 
-from catalog import SYSTEM_CATEGORY, Category
-from categories import EXPENSE_CATEGORIES, EXPENSE_KEYWORDS
-from config import GOOGLE_SHEETS_CREDENTIALS_PATH, GOOGLE_SPREADSHEET_ID
+from catalog import Category
+from categories import EXPENSE_CATEGORIES, seed_categories
+from entries import TYPE_EXPENSE, TYPE_INCOME, Entry
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
@@ -33,9 +32,6 @@ CACHE_TTL_SECONDS = 60
 STATE_SHEET = "Состояние"
 STATE_HEADER = ["Ключ", "Значение"]
 
-TYPE_EXPENSE = "Расход"
-TYPE_INCOME = "Доход"
-
 # Google Sheets/Excel serial date epoch.
 SHEETS_DATE_EPOCH = date(1899, 12, 30)
 
@@ -55,15 +51,6 @@ def _from_sheets_serial_date(value) -> date | None:
             except ValueError:
                 continue
     return None
-
-
-@dataclass(frozen=True)
-class Entry:
-    day: date
-    description: str
-    amount: float
-    category: str
-    entry_type: str
 
 
 def category_to_row(category: Category) -> list:
@@ -92,19 +79,6 @@ def category_from_row(row: list) -> Category | None:
     return Category(id=category_id, name=str(row[1]).strip(), keywords=keywords, is_system=is_system)
 
 
-def seed_categories() -> list[Category]:
-    """Первое наполнение листа: то, что раньше было константами в categories.py."""
-    return [
-        Category(
-            id=number,
-            name=name,
-            keywords=tuple(EXPENSE_KEYWORDS.get(name, ())),
-            is_system=name == SYSTEM_CATEGORY,
-        )
-        for number, name in enumerate(EXPENSE_CATEGORIES, start=1)
-    ]
-
-
 class _Cache:
     """Значение с временем жизни. Пишущие операции сбрасывают его явно, TTL нужен
     для правок, сделанных руками в самой таблице."""
@@ -129,6 +103,10 @@ class _Cache:
 
 class SheetsClient:
     def __init__(self):
+        from config import GOOGLE_SHEETS_CREDENTIALS_PATH, GOOGLE_SPREADSHEET_ID
+
+        if not GOOGLE_SPREADSHEET_ID:
+            raise ValueError("Для подключения Google Sheets укажи GOOGLE_SPREADSHEET_ID.")
         creds = Credentials.from_service_account_file(GOOGLE_SHEETS_CREDENTIALS_PATH, scopes=SCOPES)
         self._client = gspread.authorize(creds)
         self._spreadsheet = self._client.open_by_key(GOOGLE_SPREADSHEET_ID)

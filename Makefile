@@ -12,10 +12,12 @@ test: ## Прогнать тесты
 build: ## Собрать Docker-образ
 	docker build -t $(IMAGE) .
 
-run: build ## Запустить контейнер (нужны .env и credentials.json в корне проекта)
+run: build ## Запустить контейнер (нужен .env в корне проекта)
+	mkdir -p data
 	docker run -d --name $(CONTAINER) \
 		--env-file .env \
-		-v $(PWD)/credentials.json:/app/credentials.json:ro \
+		-e DATABASE_PATH=/app/data/finance.sqlite3 \
+		-v "$(CURDIR)/data:/app/data" \
 		$(IMAGE)
 
 stop: ## Остановить контейнер

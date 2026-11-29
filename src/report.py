@@ -1,13 +1,13 @@
 """
-Агрегация записей из таблицы в отчёт (доходы, расходы, остаток) и его форматирование.
+Агрегация записей из БД в отчёт (доходы, расходы, остаток) и его форматирование.
 
-Модуль чистый: не ходит в сеть, работает со списком Entry из sheets.py.
+Модуль чистый: не ходит в сеть, работает со списком Entry из entries.py.
 """
 
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from sheets import Entry, TYPE_EXPENSE, TYPE_INCOME
+from entries import Entry, TYPE_EXPENSE, TYPE_INCOME
 
 CURRENCY = "₽"
 

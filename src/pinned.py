@@ -3,8 +3,7 @@
 
 Обновляется из двух мест — по дневному тику и после каждой записи — но всегда через
 ensure_pinned: только она знает, редактировать существующее сообщение или закрепить
-новое. Состояние (id сообщения и его месяц) живёт в таблице, потому что у контейнера
-нет своего тома и рестарт стирает всё локальное.
+новое. Состояние (id сообщения и его месяц) хранится в SQLite.
 
 Подробности решения: docs/adr/0001-zakreplyonnyy-otchyot.md
 """
@@ -18,7 +17,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
 
 from report import build_report, format_report
-from sheets import Entry
+from entries import Entry
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +35,6 @@ _lock = asyncio.Lock()
 
 
 class Storage(Protocol):
-    """То, что pinned требует от хранилища. SheetsClient это удовлетворяет."""
-
     def fetch_entries(self) -> list[Entry]: ...
 
     def get_state(self) -> dict[str, str]: ...
